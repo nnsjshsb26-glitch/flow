@@ -1,6 +1,7 @@
 import {
   AccountId,
   AccountQuota,
+  MAX_CUSTOM_LIMIT,
   createDefaultAccounts,
   createFreshAccount,
   reconcileAccounts,
@@ -30,18 +31,23 @@ function hydrateAccount(raw: unknown, id: AccountId, fallbackName: string): Acco
       ? obj.name.trim().slice(0, 32)
       : fallbackName;
 
+  const weeklyLimit = sanitizeNumber(obj.weeklyLimit, 100, 1, MAX_CUSTOM_LIMIT);
+  const fiveHourLimit = sanitizeNumber(obj.fiveHourLimit, 100, 1, MAX_CUSTOM_LIMIT);
+
   return {
     id,
     name,
     weeklyStartedAt: sanitizeTimestamp(obj.weeklyStartedAt),
     weeklyResetAt: sanitizeTimestamp(obj.weeklyResetAt),
-    weeklyRemaining: sanitizeNumber(obj.weeklyRemaining, 100, 0, 100),
-    weeklyLastNonZero: sanitizeNumber(obj.weeklyLastNonZero, 100, 1, 100),
+    weeklyLimit,
+    weeklyRemaining: sanitizeNumber(obj.weeklyRemaining, weeklyLimit, 0, weeklyLimit),
+    weeklyLastNonZero: sanitizeNumber(obj.weeklyLastNonZero, weeklyLimit, 1, weeklyLimit),
     weeklyLimitReached: Boolean(obj.weeklyLimitReached),
     fiveHourStartedAt: sanitizeTimestamp(obj.fiveHourStartedAt),
     fiveHourResetAt: sanitizeTimestamp(obj.fiveHourResetAt),
-    fiveHourRemaining: sanitizeNumber(obj.fiveHourRemaining, 100, 0, 100),
-    fiveHourLastNonZero: sanitizeNumber(obj.fiveHourLastNonZero, 100, 1, 100),
+    fiveHourLimit,
+    fiveHourRemaining: sanitizeNumber(obj.fiveHourRemaining, fiveHourLimit, 0, fiveHourLimit),
+    fiveHourLastNonZero: sanitizeNumber(obj.fiveHourLastNonZero, fiveHourLimit, 1, fiveHourLimit),
     fiveHourLimitReached: Boolean(obj.fiveHourLimitReached),
     lastUsedAt: sanitizeTimestamp(obj.lastUsedAt),
   };

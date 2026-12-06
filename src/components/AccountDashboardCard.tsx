@@ -4,10 +4,14 @@ import {
   AccountQuota,
   AvailabilityStatus,
   FIVE_HOUR_MS,
+  MAX_CUSTOM_LIMIT,
+  ManualAccountSettings,
   SEVEN_DAY_MS,
   formatCountdown,
+  formatQuotaLabel,
   formatResetDateTime,
   getAccountAvailability,
+  getQuotaPercent,
 } from '../utils/quotaEngine';
 
 interface AccountDashboardCardProps {
@@ -21,10 +25,7 @@ interface AccountDashboardCardProps {
   onSetWeeklyRemaining: (value: number) => void;
   onRecordUsage: () => void;
   onStartWeeklyCycle: () => void;
-  onAdjustTimers: (params: {
-    fiveHourRemainingMs?: number | null;
-    weeklyRemainingMs?: number | null;
-  }) => void;
+  onApplyManualSettings: (settings: ManualAccountSettings) => void;
   onRename: (name: string) => void;
   onReset: () => void;
 }
@@ -79,23 +80,31 @@ export function AccountDashboardCard({
   onSetWeeklyRemaining,
   onRecordUsage,
   onStartWeeklyCycle,
-  onAdjustTimers,
+  onApplyManualSettings,
   onRename,
   onReset,
 }: AccountDashboardCardProps) {
   const [isRenaming, setIsRenaming] = useState(false);
   const [draftName, setDraftName] = useState(account.name);
-  const [showTimerSync, setShowTimerSync] = useState(false);
+  const [showManualSetter, setShowManualSetter] = useState(false);
+  const [fiveHourLimitInput, setFiveHourLimitInput] = useState('');
+  const [fiveHourRemainingInput, setFiveHourRemainingInput] = useState('');
   const [fiveHourHoursInput, setFiveHourHoursInput] = useState('');
   const [fiveHourMinutesInput, setFiveHourMinutesInput] = useState('');
+  const [weeklyLimitInput, setWeeklyLimitInput] = useState('');
+  const [weeklyRemainingInput, setWeeklyRemainingInput] = useState('');
   const [weeklyDaysInput, setWeeklyDaysInput] = useState('');
   const [weeklyHoursInput, setWeeklyHoursInput] = useState('');
-  const [timerError, setTimerError] = useState<string | null>(null);
+  const [weeklyMinutesInput, setWeeklyMinutesInput] = useState('');
+  const [manualError, setManualError] = useState<string | null>(null);
 
   const availability = getAccountAvailability(account, now);
   const isAvailable =
     availability === 'available-active' || availability === 'available-unused';
   const statusMeta = getStatusMeta(availability, isRecommended, isSoonestUnlock);
+
+  const fiveHourPercent = getQuotaPercent(account.fiveHourRemaining, account.fiveHourLimit);
+  const weeklyPercent = getQuotaPercent(account.weeklyRemaining, account.weeklyLimit);
 
   const fiveHourRemainingMs =
     account.fiveHourResetAt !== null ? Math.max(0, account.fiveHourResetAt - now) : null;
@@ -115,69 +124,116 @@ export function AccountDashboardCard({
     setIsRenaming(false);
   };
 
-  const openTimerSync = () => {
-    if (!showTimerSync) {
+  const toggleManualSetter = () => {
+    if (!showManualSetter) {
+      setFiveHourLimitInput(String(account.fiveHourLimit));
+      setFiveHourRemainingInput(String(account.fiveHourRemaining));
+      setWeeklyLimitInput(String(account.weeklyLimit));
+      setWeeklyRemainingInput(String(account.weeklyRemaining));
+
       if (fiveHourRemainingMs !== null && fiveHourRemainingMs > 0) {
         const totalMin = Math.ceil(fiveHourRemainingMs / 60_000);
         setFiveHourHoursInput(String(Math.floor(totalMin / 60)));
         setFiveHourMinutesInput(String(totalMin % 60));
       } else {
-        setFiveHourHoursInput('5');
+        setFiveHourHoursInput('0');
         setFiveHourMinutesInput('0');
       }
 
       if (weeklyRemainingMs !== null && weeklyRemainingMs > 0) {
-        const totalHrs = Math.ceil(weeklyRemainingMs / 3_600_000);
-        setWeeklyDaysInput(String(Math.floor(totalHrs / 24)));
-        setWeeklyHoursInput(String(totalHrs % 24));
+        const totalMin = Math.ceil(weeklyRemainingMs / 60_000);
+        const days = Math.floor(totalMin / (24 * 60));
+        const remMin = totalMin % (24 * 60);
+        setWeeklyDaysInput(String(days));
+        setWeeklyHoursInput(String(Math.floor(remMin / 60)));
+        setWeeklyMinutesInput(String(remMin % 60));
       } else {
-        setWeeklyDaysInput('7');
+        setWeeklyDaysInput('0');
         setWeeklyHoursInput('0');
+        setWeeklyMinutesInput('0');
       }
-      setTimerError(null);
+
+      setManualError(null);
     }
-    setShowTimerSync((prev) => !prev);
+    setShowManualSetter((prev) => !prev);
   };
 
-  const submitTimerSync = (e: FormEvent) => {
+  const submitManualSetter = (e: FormEvent) => {
     e.preventDefault();
+    if (
+      fiveHourLimitInput.trim() === '' ||
+      fiveHourRemainingInput.trim() === '' ||
+      weeklyLimitInput.trim() === '' ||
+      weeklyRemainingInput.trim() === ''
+    ) {
+      setManualError('Enter values for both limits and remaining quotas.');
+      return;
+    }
+
+    const fhLimit = Number(fiveHourLimitInput);
+    const fhRem = Number(fiveHourRemainingInput);
+    const wkLimit = Number(weeklyLimitInput);
+    const wkRem = Number(weeklyRemainingInput);
     const fhHours = Number(fiveHourHoursInput || 0);
     const fhMins = Number(fiveHourMinutesInput || 0);
     const wkDays = Number(weeklyDaysInput || 0);
     const wkHours = Number(weeklyHoursInput || 0);
+    const wkMins = Number(weeklyMinutesInput || 0);
 
     if (
+      !Number.isFinite(fhLimit) ||
+      !Number.isFinite(fhRem) ||
+      !Number.isFinite(wkLimit) ||
+      !Number.isFinite(wkRem) ||
       !Number.isFinite(fhHours) ||
       !Number.isFinite(fhMins) ||
       !Number.isFinite(wkDays) ||
       !Number.isFinite(wkHours) ||
-      fhHours < 0 ||
-      fhMins < 0 ||
-      wkDays < 0 ||
-      wkHours < 0
+      !Number.isFinite(wkMins)
     ) {
-      setTimerError('Enter non-negative numbers for reset timers.');
+      setManualError('All manual fields must be valid numbers.');
+      return;
+    }
+
+    if (fhLimit < 1 || fhLimit > MAX_CUSTOM_LIMIT || wkLimit < 1 || wkLimit > MAX_CUSTOM_LIMIT) {
+      setManualError(`Limits must be between 1 and ${MAX_CUSTOM_LIMIT.toLocaleString()}.`);
+      return;
+    }
+    if (fhRem < 0 || fhRem > fhLimit) {
+      setManualError(`5-hour remaining must be between 0 and ${Math.round(fhLimit)}.`);
+      return;
+    }
+    if (wkRem < 0 || wkRem > wkLimit) {
+      setManualError(`Weekly remaining must be between 0 and ${Math.round(wkLimit)}.`);
+      return;
+    }
+    if (fhHours < 0 || fhMins < 0 || wkDays < 0 || wkHours < 0 || wkMins < 0) {
+      setManualError('Time left values cannot be negative.');
       return;
     }
 
     const fhMs = (fhHours * 60 + fhMins) * 60_000;
-    const wkMs = (wkDays * 24 + wkHours) * 3_600_000;
+    const wkMs = ((wkDays * 24 + wkHours) * 60 + wkMins) * 60_000;
 
     if (fhMs > FIVE_HOUR_MS) {
-      setTimerError('5-hour timer cannot exceed 5 hours.');
+      setManualError('5-hour time left cannot exceed 5h 0m.');
       return;
     }
     if (wkMs > SEVEN_DAY_MS) {
-      setTimerError('Weekly cycle cannot exceed 7 days.');
+      setManualError('Weekly time left cannot exceed 7d 0h 0m.');
       return;
     }
 
-    onAdjustTimers({
+    onApplyManualSettings({
+      fiveHourLimit: fhLimit,
+      fiveHourRemaining: fhRem,
       fiveHourRemainingMs: fhMs > 0 ? fhMs : null,
+      weeklyLimit: wkLimit,
+      weeklyRemaining: wkRem,
       weeklyRemainingMs: wkMs > 0 ? wkMs : null,
     });
-    setTimerError(null);
-    setShowTimerSync(false);
+    setManualError(null);
+    setShowManualSetter(false);
   };
 
   return (
@@ -259,7 +315,7 @@ export function AccountDashboardCard({
           <div className="flex items-baseline justify-between gap-2">
             <span className="text-sm font-semibold text-slate-900">5-Hour Quota</span>
             <span className="font-mono text-sm font-semibold tabular-nums text-slate-900">
-              {account.fiveHourRemaining}% left
+              {formatQuotaLabel(account.fiveHourRemaining, account.fiveHourLimit)}
             </span>
           </div>
 
@@ -267,17 +323,17 @@ export function AccountDashboardCard({
             <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all duration-150 ${getProgressBarColor(
-                  account.fiveHourRemaining,
+                  fiveHourPercent,
                   account.fiveHourLimitReached,
                 )}`}
-                style={{ width: `${account.fiveHourRemaining}%` }}
+                style={{ width: `${fiveHourPercent}%` }}
               />
             </div>
             <input
               type="range"
               min={0}
-              max={100}
-              step={5}
+              max={account.fiveHourLimit}
+              step={account.fiveHourLimit === 100 ? 5 : 1}
               value={account.fiveHourRemaining}
               onChange={(e) => onSetFiveHourRemaining(Number(e.target.value))}
               aria-label={`5-hour remaining quota for ${account.name}`}
@@ -329,7 +385,7 @@ export function AccountDashboardCard({
           <div className="flex items-baseline justify-between gap-2">
             <span className="text-sm font-semibold text-slate-900">Weekly Quota</span>
             <span className="font-mono text-sm font-semibold tabular-nums text-slate-900">
-              {account.weeklyRemaining}% left
+              {formatQuotaLabel(account.weeklyRemaining, account.weeklyLimit)}
             </span>
           </div>
 
@@ -337,17 +393,17 @@ export function AccountDashboardCard({
             <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all duration-150 ${getProgressBarColor(
-                  account.weeklyRemaining,
+                  weeklyPercent,
                   account.weeklyLimitReached,
                 )}`}
-                style={{ width: `${account.weeklyRemaining}%` }}
+                style={{ width: `${weeklyPercent}%` }}
               />
             </div>
             <input
               type="range"
               min={0}
-              max={100}
-              step={5}
+              max={account.weeklyLimit}
+              step={account.weeklyLimit === 100 ? 5 : 1}
               value={account.weeklyRemaining}
               onChange={(e) => onSetWeeklyRemaining(Number(e.target.value))}
               aria-label={`Weekly remaining quota for ${account.name}`}
@@ -402,97 +458,206 @@ export function AccountDashboardCard({
           </label>
         </div>
 
-        {/* Optional Timer Sync Panel */}
-        {showTimerSync && (
+        {/* Manual Limit & Time-Left Setter Panel */}
+        {showManualSetter && (
           <form
-            onSubmit={submitTimerSync}
-            className="mt-4 pt-4 border-t border-slate-100 space-y-3"
+            onSubmit={submitManualSetter}
+            className="mt-4 pt-4 border-t border-slate-100 space-y-4"
           >
-            <p className="text-xs font-semibold text-slate-700">
-              Sync remaining reset timers
-            </p>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor={`${account.id}-fh-h`}
-                  className="block text-[11px] text-slate-500 mb-1"
-                >
-                  5-hour reset (h / m)
-                </label>
-                <div className="flex items-center gap-1.5">
+            <div>
+              <p className="text-xs font-semibold text-slate-900">
+                Manual Limit & Time Setter
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                Set exact remaining quota, custom limit, and time left.
+              </p>
+            </div>
+
+            {/* 5-Hour Manual Fields */}
+            <div className="space-y-2">
+              <p className="text-[11px] font-semibold text-slate-700">5-Hour Quota</p>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label
+                    htmlFor={`${account.id}-manual-fh-rem`}
+                    className="block text-[11px] text-slate-500 mb-1"
+                  >
+                    Remaining
+                  </label>
                   <input
-                    id={`${account.id}-fh-h`}
+                    id={`${account.id}-manual-fh-rem`}
                     type="number"
                     min={0}
-                    max={5}
-                    value={fiveHourHoursInput}
-                    onChange={(e) => setFiveHourHoursInput(e.target.value)}
-                    aria-label={`5-hour reset hours for ${account.name}`}
-                    className="w-full px-2 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
+                    max={MAX_CUSTOM_LIMIT}
+                    value={fiveHourRemainingInput}
+                    onChange={(e) => setFiveHourRemainingInput(e.target.value)}
+                    aria-label={`5-hour remaining value for ${account.name}`}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
                   />
-                  <span className="text-xs text-slate-400">h</span>
+                </div>
+                <div>
+                  <label
+                    htmlFor={`${account.id}-manual-fh-lim`}
+                    className="block text-[11px] text-slate-500 mb-1"
+                  >
+                    Total Limit
+                  </label>
                   <input
+                    id={`${account.id}-manual-fh-lim`}
                     type="number"
-                    min={0}
-                    max={59}
-                    value={fiveHourMinutesInput}
-                    onChange={(e) => setFiveHourMinutesInput(e.target.value)}
-                    aria-label={`5-hour reset minutes for ${account.name}`}
-                    className="w-full px-2 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
+                    min={1}
+                    max={MAX_CUSTOM_LIMIT}
+                    value={fiveHourLimitInput}
+                    onChange={(e) => setFiveHourLimitInput(e.target.value)}
+                    aria-label={`5-hour total limit for ${account.name}`}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
                   />
-                  <span className="text-xs text-slate-400">m</span>
                 </div>
               </div>
               <div>
-                <label
-                  htmlFor={`${account.id}-wk-d`}
-                  className="block text-[11px] text-slate-500 mb-1"
-                >
-                  7-day reset (d / h)
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    id={`${account.id}-wk-d`}
-                    type="number"
-                    min={0}
-                    max={7}
-                    value={weeklyDaysInput}
-                    onChange={(e) => setWeeklyDaysInput(e.target.value)}
-                    aria-label={`Weekly reset days for ${account.name}`}
-                    className="w-full px-2 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
-                  />
-                  <span className="text-xs text-slate-400">d</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={23}
-                    value={weeklyHoursInput}
-                    onChange={(e) => setWeeklyHoursInput(e.target.value)}
-                    aria-label={`Weekly reset hours for ${account.name}`}
-                    className="w-full px-2 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
-                  />
-                  <span className="text-xs text-slate-400">h</span>
+                <span className="block text-[11px] text-slate-500 mb-1">
+                  Time left (max 5h 0m)
+                </span>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      id={`${account.id}-fh-h`}
+                      type="number"
+                      min={0}
+                      max={5}
+                      value={fiveHourHoursInput}
+                      onChange={(e) => setFiveHourHoursInput(e.target.value)}
+                      aria-label={`5-hour reset hours for ${account.name}`}
+                      className="w-full px-2 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
+                    />
+                    <span className="text-xs text-slate-400 shrink-0">hr</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      id={`${account.id}-fh-m`}
+                      type="number"
+                      min={0}
+                      max={59}
+                      value={fiveHourMinutesInput}
+                      onChange={(e) => setFiveHourMinutesInput(e.target.value)}
+                      aria-label={`5-hour reset minutes for ${account.name}`}
+                      className="w-full px-2 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
+                    />
+                    <span className="text-xs text-slate-400 shrink-0">min</span>
+                  </div>
                 </div>
               </div>
             </div>
-            {timerError && (
+
+            {/* Weekly Manual Fields */}
+            <div className="space-y-2 pt-3 border-t border-slate-100">
+              <p className="text-[11px] font-semibold text-slate-700">
+                Weekly Quota (7-Day Cycle)
+              </p>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label
+                    htmlFor={`${account.id}-manual-wk-rem`}
+                    className="block text-[11px] text-slate-500 mb-1"
+                  >
+                    Remaining
+                  </label>
+                  <input
+                    id={`${account.id}-manual-wk-rem`}
+                    type="number"
+                    min={0}
+                    max={MAX_CUSTOM_LIMIT}
+                    value={weeklyRemainingInput}
+                    onChange={(e) => setWeeklyRemainingInput(e.target.value)}
+                    aria-label={`Weekly remaining value for ${account.name}`}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor={`${account.id}-manual-wk-lim`}
+                    className="block text-[11px] text-slate-500 mb-1"
+                  >
+                    Total Limit
+                  </label>
+                  <input
+                    id={`${account.id}-manual-wk-lim`}
+                    type="number"
+                    min={1}
+                    max={MAX_CUSTOM_LIMIT}
+                    value={weeklyLimitInput}
+                    onChange={(e) => setWeeklyLimitInput(e.target.value)}
+                    aria-label={`Weekly total limit for ${account.name}`}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+              </div>
+              <div>
+                <span className="block text-[11px] text-slate-500 mb-1">
+                  Time left (max 7d 0h 0m)
+                </span>
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="flex items-center gap-1">
+                    <input
+                      id={`${account.id}-wk-d`}
+                      type="number"
+                      min={0}
+                      max={7}
+                      value={weeklyDaysInput}
+                      onChange={(e) => setWeeklyDaysInput(e.target.value)}
+                      aria-label={`Weekly reset days for ${account.name}`}
+                      className="w-full px-2 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
+                    />
+                    <span className="text-xs text-slate-400 shrink-0">d</span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <input
+                      id={`${account.id}-wk-h`}
+                      type="number"
+                      min={0}
+                      max={23}
+                      value={weeklyHoursInput}
+                      onChange={(e) => setWeeklyHoursInput(e.target.value)}
+                      aria-label={`Weekly reset hours for ${account.name}`}
+                      className="w-full px-2 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
+                    />
+                    <span className="text-xs text-slate-400 shrink-0">h</span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <input
+                      id={`${account.id}-wk-m`}
+                      type="number"
+                      min={0}
+                      max={59}
+                      value={weeklyMinutesInput}
+                      onChange={(e) => setWeeklyMinutesInput(e.target.value)}
+                      aria-label={`Weekly reset minutes for ${account.name}`}
+                      className="w-full px-2 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
+                    />
+                    <span className="text-xs text-slate-400 shrink-0">m</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {manualError && (
               <p role="alert" className="text-xs text-red-600">
-                {timerError}
+                {manualError}
               </p>
             )}
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setShowTimerSync(false)}
+                onClick={() => setShowManualSetter(false)}
                 className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 cursor-pointer"
+                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800 cursor-pointer"
               >
-                Apply Timers
+                Apply
               </button>
             </div>
           </form>
@@ -515,19 +680,23 @@ export function AccountDashboardCard({
             ? 'Limit Reached'
             : account.weeklyStartedAt === null
               ? 'Start Using'
-              : 'Log Use (-20%)'}
+              : 'Log Use'}
         </button>
 
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={openTimerSync}
-            aria-expanded={showTimerSync}
-            aria-label={`Adjust timers for ${account.name}`}
-            className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[40px] text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={toggleManualSetter}
+            aria-expanded={showManualSetter}
+            aria-label={`Manual limit and time setter for ${account.name}`}
+            className={`inline-flex items-center gap-1 px-2.5 py-2 min-h-[40px] text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              showManualSetter
+                ? 'bg-slate-100 text-slate-900'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+            }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Timers</span>
+            <span>Manual Set</span>
           </button>
           <button
             type="button"

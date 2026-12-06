@@ -13,9 +13,11 @@ export interface AccountQuota {
   weeklyStartedAt: number | null;
   /** Epoch ms when the current 7-day weekly cycle resets. Null until first use. */
   weeklyResetAt: number | null;
-  /** Remaining weekly quota percentage (0-100). */
+  /** Configured weekly quota limit (default 100). */
+  weeklyLimit: number;
+  /** Remaining weekly quota (0..weeklyLimit). */
   weeklyRemaining: number;
-  /** Last non-zero weekly quota percentage remembered for undo/unticking. */
+  /** Last non-zero weekly quota remembered for undo/unticking. */
   weeklyLastNonZero: number;
   /** Whether the user has reached or checked the Weekly Limit Reached box. */
   weeklyLimitReached: boolean;
@@ -23,14 +25,25 @@ export interface AccountQuota {
   fiveHourStartedAt: number | null;
   /** Epoch ms when the active 5-hour window resets. Null when fresh/idle. */
   fiveHourResetAt: number | null;
-  /** Remaining 5-hour quota percentage (0-100). */
+  /** Configured 5-hour quota limit (default 100). */
+  fiveHourLimit: number;
+  /** Remaining 5-hour quota (0..fiveHourLimit). */
   fiveHourRemaining: number;
-  /** Last non-zero 5-hour quota percentage remembered for undo/unticking. */
+  /** Last non-zero 5-hour quota remembered for undo/unticking. */
   fiveHourLastNonZero: number;
   /** Whether the user has reached or checked the 5-Hour Limit Reached box. */
   fiveHourLimitReached: boolean;
   /** Epoch ms of most recent recorded interaction/use. */
   lastUsedAt: number | null;
+}
+
+export interface ManualAccountSettings {
+  fiveHourLimit: number;
+  fiveHourRemaining: number;
+  fiveHourRemainingMs: number | null;
+  weeklyLimit: number;
+  weeklyRemaining: number;
+  weeklyRemainingMs: number | null;
 }
 
 export interface RecommendationResult {
@@ -57,25 +70,56 @@ export const FIVE_HOUR_MS = 5 * 60 * 60 * 1000;
 export const SEVEN_DAY_MS = 7 * 24 * 60 * 60 * 1000;
 export const DEFAULT_FIVE_HOUR_STEP = 20;
 export const DEFAULT_WEEKLY_STEP = 5;
+export const MAX_CUSTOM_LIMIT = 1_000_000;
 
-function clampPercent(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.max(0, Math.min(100, Math.round(value)));
+function clampLimit(value: number): number {
+  if (!Number.isFinite(value)) return 100;
+  return Math.max(1, Math.min(MAX_CUSTOM_LIMIT, Math.round(value)));
 }
 
-export function createFreshAccount(id: AccountId, name: string): AccountQuota {
+function clampQuota(value: number, limit: number): number {
+  const safeLimit = clampLimit(limit);
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(safeLimit, Math.round(value)));
+}
+
+export function getQuotaPercent(remaining: number, limit: number): number {
+  const safeLimit = clampLimit(limit);
+  const safeRemaining = clampQuota(remaining, safeLimit);
+  return Math.round((safeRemaining / safeLimit) * 100);
+}
+
+export function formatQuotaLabel(remaining: number, limit: number): string {
+  const safeLimit = clampLimit(limit);
+  const safeRemaining = clampQuota(remaining, safeLimit);
+  if (safeLimit === 100) {
+    return `${safeRemaining}% left`;
+  }
+  return `${safeRemaining} / ${safeLimit} left`;
+}
+
+export function createFreshAccount(
+  id: AccountId,
+  name: string,
+  fiveHourLimit: number = 100,
+  weeklyLimit: number = 100,
+): AccountQuota {
+  const fhLimit = clampLimit(fiveHourLimit);
+  const wkLimit = clampLimit(weeklyLimit);
   return {
     id,
     name,
     weeklyStartedAt: null,
     weeklyResetAt: null,
-    weeklyRemaining: 100,
-    weeklyLastNonZero: 100,
+    weeklyLimit: wkLimit,
+    weeklyRemaining: wkLimit,
+    weeklyLastNonZero: wkLimit,
     weeklyLimitReached: false,
     fiveHourStartedAt: null,
     fiveHourResetAt: null,
-    fiveHourRemaining: 100,
-    fiveHourLastNonZero: 100,
+    fiveHourLimit: fhLimit,
+    fiveHourRemaining: fhLimit,
+    fiveHourLastNonZero: fhLimit,
     fiveHourLimitReached: false,
     lastUsedAt: null,
   };
@@ -96,14 +140,17 @@ export function reconcileAccount(account: AccountQuota, now: number): AccountQuo
   let next = account;
   let changed = false;
 
+  const wkLimit = clampLimit(next.weeklyLimit);
+  const fhLimit = clampLimit(next.fiveHourLimit);
+
   // Check if independent 7-day weekly cycle has completed.
   if (next.weeklyResetAt !== null && now >= next.weeklyResetAt) {
     next = {
       ...next,
       weeklyStartedAt: null,
       weeklyResetAt: null,
-      weeklyRemaining: 100,
-      weeklyLastNonZero: 100,
+      weeklyRemaining: wkLimit,
+      weeklyLastNonZero: wkLimit,
       weeklyLimitReached: false,
     };
     changed = true;
@@ -115,18 +162,21 @@ export function reconcileAccount(account: AccountQuota, now: number): AccountQuo
       ...next,
       fiveHourStartedAt: null,
       fiveHourResetAt: null,
-      fiveHourRemaining: 100,
-      fiveHourLastNonZero: 100,
+      fiveHourRemaining: fhLimit,
+      fiveHourLastNonZero: fhLimit,
       fiveHourLimitReached: false,
     };
     changed = true;
   }
 
-  // Keep limit flags consistent with 0% remaining.
+  // Keep limit flags consistent with 0 remaining.
   const shouldWeeklyLimit = next.weeklyLimitReached || next.weeklyRemaining <= 0;
   const shouldFiveHourLimit = next.fiveHourLimitReached || next.fiveHourRemaining <= 0;
 
-  if (shouldWeeklyLimit !== next.weeklyLimitReached || shouldFiveHourLimit !== next.fiveHourLimitReached) {
+  if (
+    shouldWeeklyLimit !== next.weeklyLimitReached ||
+    shouldFiveHourLimit !== next.fiveHourLimitReached
+  ) {
     next = {
       ...next,
       weeklyLimitReached: shouldWeeklyLimit,
@@ -200,17 +250,26 @@ export function startWeeklyCycle(account: AccountQuota, now: number): AccountQuo
 export function recordAccountUsage(
   account: AccountQuota,
   now: number,
-  fiveHourDelta: number = DEFAULT_FIVE_HOUR_STEP,
-  weeklyDelta: number = DEFAULT_WEEKLY_STEP,
+  fiveHourDelta?: number,
+  weeklyDelta?: number,
 ): AccountQuota {
   const base = reconcileAccount(account, now);
   if (base.weeklyLimitReached || base.fiveHourLimitReached) {
     return base;
   }
 
+  const fhStep =
+    fiveHourDelta !== undefined
+      ? fiveHourDelta
+      : Math.max(1, Math.round((base.fiveHourLimit * DEFAULT_FIVE_HOUR_STEP) / 100));
+  const wkStep =
+    weeklyDelta !== undefined
+      ? weeklyDelta
+      : Math.max(1, Math.round((base.weeklyLimit * DEFAULT_WEEKLY_STEP) / 100));
+
   const started = ensureFiveHourStarted(ensureWeeklyStarted(base, now), now);
-  const nextFiveHour = clampPercent(started.fiveHourRemaining - fiveHourDelta);
-  const nextWeekly = clampPercent(started.weeklyRemaining - weeklyDelta);
+  const nextFiveHour = clampQuota(started.fiveHourRemaining - fhStep, started.fiveHourLimit);
+  const nextWeekly = clampQuota(started.weeklyRemaining - wkStep, started.weeklyLimit);
 
   return {
     ...started,
@@ -236,18 +295,24 @@ export function toggleFiveHourLimit(
 
   if (reached) {
     const started = ensureFiveHourStarted(ensureWeeklyStarted(base, now), now);
-    const remembered = base.fiveHourRemaining > 0 ? base.fiveHourRemaining : base.fiveHourLastNonZero || 100;
+    const remembered =
+      base.fiveHourRemaining > 0
+        ? base.fiveHourRemaining
+        : clampQuota(base.fiveHourLastNonZero || base.fiveHourLimit, base.fiveHourLimit);
     return {
       ...started,
       fiveHourRemaining: 0,
-      fiveHourLastNonZero: remembered,
+      fiveHourLastNonZero: remembered > 0 ? remembered : base.fiveHourLimit,
       fiveHourLimitReached: true,
       lastUsedAt: now,
     };
   }
 
-  const restored = base.fiveHourLastNonZero > 0 ? base.fiveHourLastNonZero : 100;
-  const isFreshRestored = restored === 100;
+  const restored =
+    base.fiveHourLastNonZero > 0
+      ? clampQuota(base.fiveHourLastNonZero, base.fiveHourLimit)
+      : base.fiveHourLimit;
+  const isFreshRestored = restored === base.fiveHourLimit;
   return {
     ...base,
     fiveHourRemaining: restored,
@@ -269,17 +334,23 @@ export function toggleWeeklyLimit(
 
   if (reached) {
     const started = ensureWeeklyStarted(base, now);
-    const remembered = base.weeklyRemaining > 0 ? base.weeklyRemaining : base.weeklyLastNonZero || 100;
+    const remembered =
+      base.weeklyRemaining > 0
+        ? base.weeklyRemaining
+        : clampQuota(base.weeklyLastNonZero || base.weeklyLimit, base.weeklyLimit);
     return {
       ...started,
       weeklyRemaining: 0,
-      weeklyLastNonZero: remembered,
+      weeklyLastNonZero: remembered > 0 ? remembered : base.weeklyLimit,
       weeklyLimitReached: true,
       lastUsedAt: now,
     };
   }
 
-  const restored = base.weeklyLastNonZero > 0 ? base.weeklyLastNonZero : 100;
+  const restored =
+    base.weeklyLastNonZero > 0
+      ? clampQuota(base.weeklyLastNonZero, base.weeklyLimit)
+      : base.weeklyLimit;
   return {
     ...base,
     weeklyRemaining: restored,
@@ -296,13 +367,13 @@ export function setFiveHourRemaining(
   now: number,
 ): AccountQuota {
   const base = reconcileAccount(account, now);
-  const clamped = clampPercent(remaining);
+  const clamped = clampQuota(remaining, base.fiveHourLimit);
 
-  if (clamped === 100) {
+  if (clamped === base.fiveHourLimit) {
     return {
       ...base,
-      fiveHourRemaining: 100,
-      fiveHourLastNonZero: 100,
+      fiveHourRemaining: base.fiveHourLimit,
+      fiveHourLastNonZero: base.fiveHourLimit,
       fiveHourLimitReached: false,
       fiveHourStartedAt: null,
       fiveHourResetAt: null,
@@ -328,9 +399,9 @@ export function setWeeklyRemaining(
   now: number,
 ): AccountQuota {
   const base = reconcileAccount(account, now);
-  const clamped = clampPercent(remaining);
+  const clamped = clampQuota(remaining, base.weeklyLimit);
 
-  if (clamped < 100) {
+  if (clamped < base.weeklyLimit) {
     const started = ensureWeeklyStarted(base, now);
     return {
       ...started,
@@ -343,9 +414,78 @@ export function setWeeklyRemaining(
 
   return {
     ...base,
-    weeklyRemaining: 100,
-    weeklyLastNonZero: 100,
+    weeklyRemaining: base.weeklyLimit,
+    weeklyLastNonZero: base.weeklyLimit,
     weeklyLimitReached: false,
+  };
+}
+
+/**
+ * Applies manual quota limits, remaining quota values, and exact time-left countdowns.
+ */
+export function applyManualAccountSettings(
+  account: AccountQuota,
+  settings: ManualAccountSettings,
+  now: number,
+): AccountQuota {
+  const base = reconcileAccount(account, now);
+  const fhLimit = clampLimit(settings.fiveHourLimit);
+  const wkLimit = clampLimit(settings.weeklyLimit);
+  const fhRem = clampQuota(settings.fiveHourRemaining, fhLimit);
+  const wkRem = clampQuota(settings.weeklyRemaining, wkLimit);
+
+  let fiveHourStartedAt: number | null = base.fiveHourStartedAt;
+  let fiveHourResetAt: number | null = base.fiveHourResetAt;
+
+  if (settings.fiveHourRemainingMs !== null && settings.fiveHourRemainingMs > 0) {
+    const clampedMs = Math.min(FIVE_HOUR_MS, Math.max(60_000, settings.fiveHourRemainingMs));
+    fiveHourResetAt = now + clampedMs;
+    fiveHourStartedAt = fiveHourResetAt - FIVE_HOUR_MS;
+  } else if (fhRem < fhLimit) {
+    // Quota is partially/fully used; ensure a 5-hour countdown is active.
+    fiveHourResetAt = base.fiveHourResetAt ?? now + FIVE_HOUR_MS;
+    fiveHourStartedAt = base.fiveHourStartedAt ?? now;
+  } else {
+    fiveHourStartedAt = null;
+    fiveHourResetAt = null;
+  }
+
+  let weeklyStartedAt: number | null = base.weeklyStartedAt;
+  let weeklyResetAt: number | null = base.weeklyResetAt;
+
+  if (settings.weeklyRemainingMs !== null && settings.weeklyRemainingMs > 0) {
+    const clampedMs = Math.min(SEVEN_DAY_MS, Math.max(60_000, settings.weeklyRemainingMs));
+    weeklyResetAt = now + clampedMs;
+    weeklyStartedAt = weeklyResetAt - SEVEN_DAY_MS;
+  } else if (wkRem < wkLimit || fiveHourResetAt !== null) {
+    // Account has active usage or 5-hour timer; ensure its independent 7-day cycle has started.
+    weeklyResetAt = base.weeklyResetAt ?? now + SEVEN_DAY_MS;
+    weeklyStartedAt = base.weeklyStartedAt ?? now;
+  } else {
+    weeklyStartedAt = null;
+    weeklyResetAt = null;
+  }
+
+  const fhLastNonZero =
+    fhRem > 0 ? fhRem : Math.min(fhLimit, Math.max(1, base.fiveHourLastNonZero || fhLimit));
+  const wkLastNonZero =
+    wkRem > 0 ? wkRem : Math.min(wkLimit, Math.max(1, base.weeklyLastNonZero || wkLimit));
+
+  return {
+    ...base,
+    fiveHourLimit: fhLimit,
+    fiveHourRemaining: fhRem,
+    fiveHourLastNonZero: fhLastNonZero,
+    fiveHourLimitReached: fhRem === 0,
+    fiveHourStartedAt,
+    fiveHourResetAt,
+    weeklyLimit: wkLimit,
+    weeklyRemaining: wkRem,
+    weeklyLastNonZero: wkLastNonZero,
+    weeklyLimitReached: wkRem === 0,
+    weeklyStartedAt,
+    weeklyResetAt,
+    lastUsedAt: weeklyStartedAt !== null ? now : base.lastUsedAt,
   };
 }
 
@@ -368,8 +508,8 @@ export function adjustAccountTimers(
         ...next,
         fiveHourStartedAt: null,
         fiveHourResetAt: null,
-        fiveHourRemaining: 100,
-        fiveHourLastNonZero: 100,
+        fiveHourRemaining: next.fiveHourLimit,
+        fiveHourLastNonZero: next.fiveHourLimit,
         fiveHourLimitReached: false,
       };
     } else {
@@ -390,8 +530,8 @@ export function adjustAccountTimers(
         ...next,
         weeklyStartedAt: null,
         weeklyResetAt: null,
-        weeklyRemaining: 100,
-        weeklyLastNonZero: 100,
+        weeklyRemaining: next.weeklyLimit,
+        weeklyLastNonZero: next.weeklyLimit,
         weeklyLimitReached: false,
       };
     } else {
@@ -418,7 +558,12 @@ export function renameAccount(account: AccountQuota, name: string): AccountQuota
 }
 
 export function resetAccount(account: AccountQuota): AccountQuota {
-  return createFreshAccount(account.id, account.name);
+  return createFreshAccount(
+    account.id,
+    account.name,
+    account.fiveHourLimit,
+    account.weeklyLimit,
+  );
 }
 
 export function getAccountAvailability(account: AccountQuota, now: number): AvailabilityStatus {
@@ -488,24 +633,31 @@ export function getNextAccountRecommendation(
       const aReset = a.weeklyResetAt ?? Number.MAX_SAFE_INTEGER;
       const bReset = b.weeklyResetAt ?? Number.MAX_SAFE_INTEGER;
       if (aReset !== bReset) return aReset - bReset;
-      if (b.fiveHourRemaining !== a.fiveHourRemaining) {
-        return b.fiveHourRemaining - a.fiveHourRemaining;
+      const aFhPct = getQuotaPercent(a.fiveHourRemaining, a.fiveHourLimit);
+      const bFhPct = getQuotaPercent(b.fiveHourRemaining, b.fiveHourLimit);
+      if (bFhPct !== aFhPct) {
+        return bFhPct - aFhPct;
       }
-      return b.weeklyRemaining - a.weeklyRemaining;
+      return (
+        getQuotaPercent(b.weeklyRemaining, b.weeklyLimit) -
+        getQuotaPercent(a.weeklyRemaining, a.weeklyLimit)
+      );
     });
 
     const best = sorted[0];
     const hasUnused = reconciled.some(
       (acc) => getAccountAvailability(acc, now) === 'available-unused',
     );
+    const fhPct = getQuotaPercent(best.fiveHourRemaining, best.fiveHourLimit);
+    const wkPct = getQuotaPercent(best.weeklyRemaining, best.weeklyLimit);
 
     return {
       kind: 'use',
       account: best,
       headline: `Use ${best.name}`,
       reason: hasUnused
-        ? `Its 7-day cycle is already running (${best.fiveHourRemaining}% 5h · ${best.weeklyRemaining}% weekly left) — use it first to preserve unused accounts' fresh cycles.`
-        : `Active 7-day cycle resets soonest with ${best.fiveHourRemaining}% 5-hour and ${best.weeklyRemaining}% weekly quota remaining.`,
+        ? `Its 7-day cycle is already running (${fhPct}% 5h · ${wkPct}% weekly left) — use it first to preserve unused accounts' fresh cycles.`
+        : `Active 7-day cycle resets soonest with ${fhPct}% 5-hour and ${wkPct}% weekly quota remaining.`,
       unlockAt: null,
     };
   }
@@ -574,8 +726,8 @@ export function getSummaryStats(accounts: AccountQuota[], now: number): QuotaSum
       unusedCount += 1;
     }
 
-    weeklySum += acc.weeklyRemaining;
-    fiveHourSum += acc.fiveHourRemaining;
+    weeklySum += getQuotaPercent(acc.weeklyRemaining, acc.weeklyLimit);
+    fiveHourSum += getQuotaPercent(acc.fiveHourRemaining, acc.fiveHourLimit);
 
     if (acc.fiveHourResetAt !== null && acc.fiveHourResetAt > now) {
       if (soonestResetAt === null || acc.fiveHourResetAt < soonestResetAt) {

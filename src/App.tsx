@@ -6,7 +6,7 @@ import { TopBar, ViewFilter } from './components/TopBar';
 import {
   AccountId,
   AccountQuota,
-  adjustAccountTimers,
+  applyManualAccountSettings,
   getNextAccountRecommendation,
   getSummaryStats,
   reconcileAccounts,
@@ -181,9 +181,9 @@ export default function App() {
               onStartWeeklyCycle={() =>
                 updateOne(account.id, (acc, ts) => startWeeklyCycle(acc, ts))
               }
-              onAdjustTimers={(params) =>
+              onApplyManualSettings={(settings) =>
                 updateOne(account.id, (acc, ts) =>
-                  adjustAccountTimers(acc, params, ts),
+                  applyManualAccountSettings(acc, settings, ts),
                 )
               }
               onRename={(name) =>

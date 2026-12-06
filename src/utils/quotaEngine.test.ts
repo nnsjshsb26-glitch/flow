@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import {
   FIVE_HOUR_MS,
   SEVEN_DAY_MS,
+  applyManualAccountSettings,
   createDefaultAccounts,
   formatCountdown,
+  formatQuotaLabel,
   getAccountAvailability,
   getNextAccountRecommendation,
+  getQuotaPercent,
   getSummaryStats,
   reconcileAccount,
   recordAccountUsage,
@@ -180,4 +183,60 @@ test('summary stats and countdown formatting produce accurate values', () => {
   assert.equal(formatCountdown(SEVEN_DAY_MS), '7d 00h 00m');
   assert.equal(formatCountdown(95_000), '1m 35s');
   assert.equal(formatCountdown(0), '0m 00s');
+});
+
+test('manual limit and time-left setter configures custom limits, remaining quotas, and exact countdowns', () => {
+  const accounts = createDefaultAccounts();
+  const updated = applyManualAccountSettings(
+    accounts[0],
+    {
+      fiveHourLimit: 50,
+      fiveHourRemaining: 15,
+      fiveHourRemainingMs: 2.5 * 60 * 60 * 1000,
+      weeklyLimit: 300,
+      weeklyRemaining: 120,
+      weeklyRemainingMs: (4 * 24 + 6) * 60 * 60 * 1000,
+    },
+    T0,
+  );
+
+  assert.equal(updated.fiveHourLimit, 50);
+  assert.equal(updated.fiveHourRemaining, 15);
+  assert.equal(updated.fiveHourLimitReached, false);
+  assert.equal(updated.fiveHourResetAt, T0 + 2.5 * 60 * 60 * 1000);
+  assert.equal(updated.weeklyLimit, 300);
+  assert.equal(updated.weeklyRemaining, 120);
+  assert.equal(updated.weeklyLimitReached, false);
+  assert.equal(updated.weeklyResetAt, T0 + (4 * 24 + 6) * 60 * 60 * 1000);
+  assert.equal(getQuotaPercent(updated.fiveHourRemaining, updated.fiveHourLimit), 30);
+  assert.equal(formatQuotaLabel(updated.fiveHourRemaining, updated.fiveHourLimit), '15 / 50 left');
+  assert.equal(formatQuotaLabel(updated.weeklyRemaining, updated.weeklyLimit), '120 / 300 left');
+
+  // Setting 5-hour remaining to 0 automatically triggers limit reached and switches recommendation
+  const limited = applyManualAccountSettings(
+    updated,
+    {
+      fiveHourLimit: 50,
+      fiveHourRemaining: 0,
+      fiveHourRemainingMs: 2 * 60 * 60 * 1000,
+      weeklyLimit: 300,
+      weeklyRemaining: 120,
+      weeklyRemainingMs: (4 * 24 + 6) * 60 * 60 * 1000,
+    },
+    T0,
+  );
+  assert.equal(limited.fiveHourLimitReached, true);
+  assert.equal(getAccountAvailability(limited, T0), 'five-hour-limited');
+
+  const rec = getNextAccountRecommendation([limited, accounts[1], accounts[2]], T0);
+  assert.equal(rec.kind, 'use');
+  assert.equal(rec.account.id, 'account-2');
+
+  // Resetting account preserves custom limits and restores remaining to full custom limit
+  const reset = resetAccount(limited);
+  assert.equal(reset.fiveHourLimit, 50);
+  assert.equal(reset.fiveHourRemaining, 50);
+  assert.equal(reset.weeklyLimit, 300);
+  assert.equal(reset.weeklyRemaining, 300);
+  assert.equal(reset.weeklyStartedAt, null);
 });
